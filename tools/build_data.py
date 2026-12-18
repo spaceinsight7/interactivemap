@@ -6,7 +6,15 @@
     pip install openpyxl pyshp numpy scipy
     python tools/build_data.py "<엑셀 파일>" "<roadplus_shapefile 폴더>"
 
-엑셀 자료가 바뀌면 이 스크립트만 다시 돌리고 data/data.js 를 올리면 된다.
+엑셀 자료가 바뀌면 이 스크립트만 다시 돌리고 data 폴더와 index.html 을 올리면 된다.
+
+만드는 파일
+    data/data.js          지도 자료 (도로망, 구간, 방향별 24시간 격자)
+    data/city_times.csv   도시 소요시간 표 (구간별 주요 경로의 전체 소요시간, 분)
+    data/city_times.js    위 표를 화면이 읽는 형식으로 바꾼 것
+
+도시 소요시간만 손으로 고치고 싶으면 city_times.csv 를 고친 뒤
+    python tools/build_data.py --cities data/city_times.csv
 
 엑셀은 첫 번째 시트만 읽는다. 필요한 열:
     PATH_ID, ST_CITY_NM, ED_CITY_NM, SEQ_LINK, DSRC_ID, LENGTH, ETC, 방향(지방/서울),
@@ -26,7 +34,7 @@
  4. 격자 각 칸의 값 = 가까운 구간 점들의 (누적시간 + 직선거리 / OFF_SPEED) 거리 역가중 평균
     -> 방향별 24시간 x 격자. 고속도로 위에서는 엑셀 값과 같고, 멀어질수록 시간이 더해진다.
 """
-import sys, os, json, math, base64, datetime, collections
+import sys, os, re, csv, json, math, base64, datetime, collections
 import numpy as np
 import openpyxl, shapefile
 from scipy.spatial import cKDTree
@@ -46,20 +54,19 @@ SMOOTH = 0.7           # 격자 평활 (칸 단위 가우시안 시그마)
 SAMPLE_KM = 1.0        # 구간 위 표본점 간격
 FIELD_MAX_KM = 110.0   # 분석 구간에서 이보다 먼 섬(제주 등)은 색을 칠하지 않는다
 ON_CHAIN_M = 4500.0    # 엑셀 좌표가 중심선에서 이 거리 안이면 정상 좌표로 본다
-VIEW_LONLAT = (125.55, 33.05, 130.05, 38.80)    # 화면에 그릴 범위 (서, 남, 동, 북)
-FIELD_LONLAT = (125.95, 34.10, 129.70, 38.70)   # 격자를 계산할 범위 (본토)
-# 지도에 시간을 적을 곳: (표시 이름, 경로의 ST_CITY_NM, ED_CITY_NM)
-#   지방방향은 그 경로 마지막 구간의 값, 서울방향은 그 경로 첫 구간의 값
-CITIES = {
-    '지방': [('천안', '서울', '천안'), ('대전', '서울', '대전'), ('원주', '서울', '원주'),
-            ('춘천', '남양주', '남춘천'), ('강릉', '서울', '강릉'), ('양양', '남양주', '양양'),
-            ('대구', '서울', '대구'), ('울산', '서울', '울산'), ('부산', '서울', '대동'),
-            ('광주', '서울', '광주'), ('목포', '서서울', '목포')],
-    '서울': [('천안', '천안', '서울'), ('대전', '대전', '서울'), ('원주', '원주', '서울'),
-            ('강릉', '강릉', '서울'), ('양양', '양양', '남양주'),
-            ('대구', '대구', '서울'), ('울산', '울산', '서울'), ('부산', '대동', '서울'),
-            ('광주', '광주', '서울'), ('목포', '목포', '서서울')],
-}
+VIEW_LONLAT = (125.95, 34.15, 129.75, 38.72)    # 화면·격자 범위 (서, 남, 동, 북): 본토가 다 들어오게
+FIELD_LONLAT = VIEW_LONLAT
+ISLANDS = False        # False 면 섬은 그리지 않고 본토만 쓴다
+# 도시 소요시간 표와 지도에 표시할 구간: (도시 표시 이름, 수도권 요금소, 엑셀의 도시 이름)
+PAIRS = [
+    ('양양', '남양주', '양양'), ('강릉', '서울', '강릉'), ('대전', '서울', '대전'),
+    ('대구', '서울', '대구'), ('울산', '서울', '울산'), ('부산', '서울', '대동'),
+    ('광주', '서울', '광주'), ('목포', '서서울', '목포'),
+]
+# 구간의 주요 경로: 따로 정하지 않으면 PATH_ID 가 가장 작은 경로.  예) {('지방', '부산'): 9, ('서울', '부산'): 59}
+MAIN_PATHS = {}
+# 지도에 적는 요금소 이름
+GATE_LABEL = {'서울': '서울영업소', '서서울': '서서울', '동서울': '동서울', '남양주': '남양주'}
 R = 20037508.342789244
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -104,15 +111,15 @@ def read_excel(path):
             continue
         key = (str(r[col['방향']]).strip(), r[col['PATH_ID']], str(r[col['ST_CITY_NM']]), str(r[col['ED_CITY_NM']]))
         raw.setdefault(key, []).append(r)
-    dirs = {'지방': (collections.OrderedDict(), collections.OrderedDict()),
-            '서울': (collections.OrderedDict(), collections.OrderedDict())}
+    dirs = {'지방': (collections.OrderedDict(), collections.OrderedDict(), {}),
+            '서울': (collections.OrderedDict(), collections.OrderedDict(), {})}
     skipped, worst = [], 0.0
     for (d, pid, st, ed), rows in raw.items():
         # 지방방향은 수도권 요금소 출발, 서울방향은 수도권 요금소 도착 경로만 쓴다
         if d not in dirs or (d == '지방' and st not in GATES) or (d == '서울' and ed not in GATES):
             skipped.append('%s %s→%s (PATH %s, %d구간)' % (d, st, ed, pid, len(rows)))
             continue
-        links, paths = dirs[d]
+        links, paths, totals = dirs[d]
         rows.sort(key=lambda r: r[col['SEQ_LINK']])
         tt = np.array([[float(r[c]) for c in c_tt] for r in rows])           # 구간 x 24
         if d == '지방':
@@ -138,6 +145,7 @@ def read_excel(path):
             else:
                 L['T'] = [AGG(x, y) for x, y in zip(L['T'], cum[n])]
         paths[(pid, st, ed)] = ids
+        totals[(pid, st, ed)] = tt.sum(0)                 # 경로 전체 소요시간 (시간대별)
     return dirs, skipped, worst
 
 
@@ -468,29 +476,56 @@ def clip_rect(ring, box):
     return np.array(ring)
 
 
+def ring_area(r):
+    x, y = r[:, 0], r[:, 1]
+    return abs((x * np.roll(y, -1) - np.roll(x, -1) * y).sum()) / 2.0
+
+
 def read_land(P):
+    """해안선. ISLANDS 가 False 면 가장 큰 덩어리(본토)만 남긴다."""
     fc = json.load(open(os.path.join(HERE, 'land.geojson'), encoding='utf-8'))
     tree = cKDTree(P)
-    land = dict(field=[], kr=[], other=[])
+    rings = []
     for f in fc['features']:
+        if f['properties']['iso'] != 'KR':
+            continue
         for poly in f['geometry']['coordinates']:
             ring = np.array([merc(lat, lon) for lon, lat in poly[0][:-1]])
-            ring = clip_rect(list(ring), BBOX)
-            if ring is None:
-                continue
-            ring = simplify(np.vstack([ring, ring[:1]]), 350.0)
-            if len(ring) < 4:
-                continue
-            if f['properties']['iso'] == 'KR':
+            if ISLANDS:
+                ring = clip_rect(list(ring), BBOX)
+                if ring is None:
+                    continue
                 c = ring.mean(0)
-                d = tree.query(c)[0] * float(kfac(c[1])) / 1000.0
-                land['field' if d < FIELD_MAX_KM else 'kr'].append(flat(ring))
-            else:
-                land['other'].append(flat(ring))
-    return land
+                if tree.query(c)[0] * float(kfac(c[1])) / 1000.0 > FIELD_MAX_KM:
+                    continue
+            rings.append(ring)
+    if not ISLANDS:
+        rings = [max(rings, key=ring_area)]
+    out = []
+    for ring in rings:
+        ring = simplify(np.vstack([ring, ring[:1]]), 350.0)
+        if len(ring) >= 4:
+            out.append(flat(ring))
+    seoul = []                                             # 서울 경계 (따로 색칠하는 레이어)
+    sp = os.path.join(HERE, 'seoul.geojson')
+    if os.path.exists(sp):
+        for f in json.load(open(sp, encoding='utf-8'))['features']:
+            ring = np.array([merc(lat, lon) for lon, lat in f['geometry']['coordinates'][0]])
+            seoul.append(flat(simplify(ring, 150.0)))
+    return dict(field=out, kr=[], other=[], seoul=seoul)
 
 
-def build_direction(d, links, paths, chains):
+def main_path(d, name, gate, city, paths):
+    """구간의 주요 경로 키 (PATH_ID, ST, ED). 지방방향은 요금소→도시, 서울방향은 도시→요금소."""
+    st, ed = (gate, city) if d == '지방' else (city, gate)
+    cand = sorted(k for k in paths if k[1] == st and k[2] == ed)
+    if not cand:
+        return None
+    want = MAIN_PATHS.get((d, name))
+    return next((k for k in cand if k[0] == want), cand[0])
+
+
+def build_direction(d, links, paths, totals, chains):
     stats = locate(links, paths, chains)
     gone = drop_detached(links, paths)
     if gone:
@@ -500,17 +535,19 @@ def build_direction(d, links, paths, chains):
     print('[%s방향] 구간 %d개 / 경로 %d개 / 위치 %s / 표본점 %d개 / 값 범위 %.0f~%.0f분'
           % (d, len(links), len(paths), dict(stats), len(P), field.min(), field.max()))
     q = np.clip(np.round(field * 10), 0, 65535).astype('<u2')          # 0.1분 단위 16비트
-    cities = []
-    for name, st, ed in CITIES[d]:
-        seq = next((s for (pid, a, b), s in paths.items() if a == st and b == ed), None)
-        if not seq:
-            print('  경로 없음:', name, st, ed)
+    cities, main_ids, table = [], set(), []
+    for name, gate, city in PAIRS:
+        key = main_path(d, name, gate, city, paths)
+        if key is None:
+            print('  경로 없음:', d, name)
             continue
-        seq = [i for i in seq if i in links]
-        L = links[seq[-1]] if d == '지방' else links[seq[0]]
-        pt = L['geom'][-1:] if d == '지방' else L['geom'][:1]
+        seq = [i for i in paths[key] if i in links]
+        main_ids.update(seq)
+        pt = links[seq[-1]]['geom'][-1:] if d == '지방' else links[seq[0]]['geom'][:1]
         x, y = to_world(pt)[0]
-        cities.append(dict(name=name, x=round(float(x), 2), y=round(float(y), 2), T=[round(v, 1) for v in L['T']]))
+        tot = [round(float(v), 1) for v in totals[key]]
+        cities.append(dict(name=name, gate=gate, x=round(float(x), 2), y=round(float(y), 2), T=tot))
+        table.append(dict(name=name, gate=gate, path=key[0], T=tot))
     gates = collections.OrderedDict()                                   # 수도권 요금소 위치
     for (pid, st, ed), seq in paths.items():
         name = st if d == '지방' else ed
@@ -518,34 +555,101 @@ def build_direction(d, links, paths, chains):
         if name not in gates and seq:
             g = links[seq[0]]['geom'][0] if d == '지방' else links[seq[-1]]['geom'][-1]
             x, y = to_world(g[None])[0]
-            gates[name] = dict(name=name + 'TG', x=round(float(x), 2), y=round(float(y), 2))
+            gates[name] = dict(name=GATE_LABEL.get(name, name), x=round(float(x), 2), y=round(float(y), 2))
     out = dict(
         grid=base64.b64encode(q.tobytes()).decode('ascii'),
         links=[dict(id=L['id'], road=L.get('road', ''), km=round(L['length'] / 1000.0, 1),
                     p=flat(simplify(L['geom'], 40.0)), T=[round(v, 1) for v in L['T']],
-                    v=[int(round(v)) for v in L['spd']]) for L in links.values()],
+                    v=[int(round(v)) for v in L['spd']], m=1 if L['id'] in main_ids else 0) for L in links.values()],
         cities=cities, origins=list(gates.values()), paths=len(paths), dropped=gone)
-    return out, P, w, h
+    return out, P, w, h, table
+
+
+# ---------------------------------------------------------------- 5. 도시 소요시간 표 (별도 파일)
+DIR_KEY = {'지방': 'out', '서울': 'in'}
+
+
+def write_city_table(rows, folder):
+    """rows: [{name, gate, dir(지방/서울), path, T[24]}] -> data/city_times.csv 와 data/city_times.js"""
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, 'city_times.csv'), 'w', encoding='utf-8-sig', newline='') as f:
+        wr = csv.writer(f)
+        wr.writerow(['도시', '요금소', '방향', '경로'] + ['%d시' % h for h in range(24)])
+        for r in rows:
+            wr.writerow([r['name'], r['gate'], r['dir'], r['path']] + ['%.1f' % v for v in r['T']])
+    table = collections.OrderedDict()
+    for r in rows:
+        e = table.setdefault(r['name'], dict(name=r['name'], gate=r['gate']))
+        e[DIR_KEY[r['dir']]] = [round(float(v), 1) for v in r['T']]
+    with open(os.path.join(folder, 'city_times.js'), 'w', encoding='utf-8') as f:
+        f.write('// 도시 소요시간 표 (분). tools/build_data.py 가 만든다. data/city_times.csv 를 고친 뒤\n'
+                '//   python tools/build_data.py --cities data/city_times.csv   로 다시 만들 수 있다.\n')
+        f.write('window.CITY_TIMES=' + json.dumps(list(table.values()), ensure_ascii=False, separators=(',', ':')) + ';\n')
+    return os.path.join(folder, 'city_times.js')
+
+
+def minutes(v):
+    v = str(v).strip()
+    if ':' in v:                                           # 02:40 처럼 적어도 된다
+        h, m = v.split(':')[:2]
+        return int(h) * 60 + float(m)
+    return float(v)
+
+
+def cities_from_csv(path):
+    """손으로 고친 city_times.csv 를 읽어 city_times.js 만 다시 만든다."""
+    rows = []
+    with open(path, encoding='utf-8-sig', newline='') as f:
+        rd = csv.reader(f)
+        next(rd)
+        for r in rd:
+            if len(r) >= 28 and r[0].strip():
+                rows.append(dict(name=r[0].strip(), gate=r[1].strip(), dir=r[2].strip(), path=r[3].strip(),
+                                 T=[minutes(v) for v in r[4:28]]))
+    folder = os.path.dirname(os.path.abspath(path))
+    with open(os.path.join(folder, 'city_times.js'), 'w', encoding='utf-8') as f:
+        table = collections.OrderedDict()
+        for r in rows:
+            e = table.setdefault(r['name'], dict(name=r['name'], gate=r['gate']))
+            e[DIR_KEY[r['dir']]] = [round(float(v), 1) for v in r['T']]
+        f.write('// 도시 소요시간 표 (분). data/city_times.csv 에서 만들었다.\n')
+        f.write('window.CITY_TIMES=' + json.dumps(list(table.values()), ensure_ascii=False, separators=(',', ':')) + ';\n')
+    stamp_version(os.path.join(folder, '..', 'index.html'), 'data/city_times.js')
+    print('저장: %s (도시 %d곳)' % (os.path.join(folder, 'city_times.js'), len(table)))
+
+
+def stamp_version(page, name):
+    """index.html 에서 name 뒤의 버전 번호를 바꿔 브라우저가 예전 파일을 다시 쓰지 않게 한다."""
+    if not os.path.exists(page):
+        return
+    html = open(page, encoding='utf-8').read()
+    new = re.sub(re.escape(name) + r'(\?v=[0-9]*)?"', '%s?v=%s"' % (name, datetime.datetime.now().strftime('%Y%m%d%H%M')), html)
+    if new != html:
+        open(page, 'w', encoding='utf-8').write(new)
 
 
 def main():
+    if len(sys.argv) >= 3 and sys.argv[1] == '--cities':
+        return cities_from_csv(sys.argv[2])
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     xlsx, shp_dir = sys.argv[1], sys.argv[2]
     out_path = sys.argv[3] if len(sys.argv) > 3 else os.path.join(HERE, '..', 'data', 'data.js')
+    folder = os.path.dirname(os.path.abspath(out_path))
 
     dirs, skipped, worst = read_excel(xlsx)
     for t in skipped:
         print('제외한 경로:', t)
     print('엑셀 누적시간 열과 다시 계산한 값의 최대 차이: %.3f분' % worst)
     chains = read_chains(shp_dir)
-    out, pts = {}, []
-    for d, key in (('지방', 'out'), ('서울', 'in')):
-        links, paths = dirs[d]
+    out, pts, rows = {}, [], []
+    for d in ('지방', '서울'):
+        links, paths, totals = dirs[d]
         if not links:
             continue
-        out[key], P, w, h = build_direction(d, links, paths, chains)
+        out[DIR_KEY[d]], P, w, h, table = build_direction(d, links, paths, totals, chains)
         pts.append(P)
+        rows += [dict(r, dir=d) for r in table]
     data = dict(
         meta=dict(source=os.path.basename(xlsx), built=datetime.date.today().isoformat(),
                   cell=CELL, bbox=BBOX, offSpeed=OFF_SPEED,
@@ -557,10 +661,16 @@ def main():
         net=[flat(simplify(c.p, 60.0)) for cs in chains.values() for c in cs],
         dirs=out,
     )
-    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    os.makedirs(folder, exist_ok=True)
     with open(out_path, 'w', encoding='utf-8') as f:
         f.write('window.MAPDATA=' + json.dumps(data, ensure_ascii=False, separators=(',', ':')) + ';\n')
     print('저장: %s (%.1f MB)' % (os.path.abspath(out_path), os.path.getsize(out_path) / 1e6))
+    print('저장: %s, city_times.csv (도시 소요시간 표)' % write_city_table(rows, folder))
+    for r in rows:
+        print('  %s방향 %s-%s  PATH %s  0시 %.0f분  17시 %.0f분' % (r['dir'], r['gate'], r['name'], r['path'], r['T'][0], r['T'][17]))
+    page = os.path.join(folder, '..', 'index.html')
+    stamp_version(page, 'data/data.js')
+    stamp_version(page, 'data/city_times.js')
     return dirs, chains
 
 

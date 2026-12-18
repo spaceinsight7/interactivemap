@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#f3f6fa">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23f3f6fa'/%3E%3Ccircle cx='16' cy='16' r='11' fill='%23d0465b'/%3E%3Ccircle cx='16' cy='16' r='7' fill='%23ffa447'/%3E%3Ccircle cx='16' cy='16' r='3' fill='%23fff7c9'/%3E%3C/svg%3E">
 <link rel="stylesheet" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard-dynamic-subset.min.css">
-<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/style.css?v=202612181400">
 </head>
 <body>
 <main class="app">
@@ -45,7 +45,7 @@
   <footer class="foot">
     <table class="stats" id="stats">
       <thead>
-        <tr><th scope="col">도착지</th><th scope="col">소요시간</th><th scope="col">가장 빠른 시간대와 차이</th><th scope="col">하루 변화</th></tr>
+        <tr><th scope="col">구간</th><th scope="col">지방방향</th><th scope="col">서울방향</th><th scope="col">하루 변화</th></tr>
       </thead>
       <tbody></tbody>
     </table>
@@ -60,7 +60,8 @@
 <p class="nodata-msg">data/data.js 또는 vendor/d3.min.js 를 불러오지 못했습니다. 두 파일이 index.html 과 같은 저장소에 올라가 있는지 확인해 주세요.</p>
 
 <script src="vendor/d3.min.js"></script>
-<script src="data/data.js"></script>
-<script src="js/app.js"></script>
+<script src="data/data.js?v=202612181352"></script>
+<script src="data/city_times.js?v=202612181352"></script>
+<script src="js/app.js?v=202612181400"></script>
 </body>
 </html>

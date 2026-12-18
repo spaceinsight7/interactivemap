@@ -124,12 +124,14 @@ h1 {
   font-size: 11px; color: var(--ink-2); pointer-events: none;
 }
 .legend .cap { grid-column: 1 / -1; margin-bottom: 8px; color: var(--ink); font-weight: 500; }
-.legend .bar { position: relative; width: 10px; border-radius: 5px; overflow: hidden; display: flex; flex-direction: column; }
+.legend .bar { position: relative; width: 10px; height: 252px; border-radius: 5px; overflow: hidden; display: flex; flex-direction: column; }
 .legend .bar i { flex: 1; display: block; }
+.legend .bar b { position: absolute; left: 0; right: 0; top: var(--p); height: 2px; margin-top: -1px; }
+.legend .bar b.key { height: 4px; margin-top: -2px; }
 .legend .lab { position: relative; min-width: 3.6em; }
-.legend .lab span { position: absolute; left: 0; transform: translateY(-50%); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.legend .lab span { position: absolute; left: 0; top: var(--p); transform: translateY(-50%); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .legend .mark {
-  position: absolute; left: 4px; width: 18px; height: 2px; margin-top: -1px;
+  position: absolute; left: -24px; top: var(--p); width: 18px; height: 2px; margin-top: -1px;
   background: var(--ink); box-shadow: 0 0 0 1px #fff; display: none;
 }
 
@@ -153,30 +155,46 @@ h1 {
 .hint { position: absolute; right: 16px; bottom: 10px; margin: 0; font-size: 11.5px; color: var(--muted); pointer-events: none; }
 
 @media (max-width: 880px) {
-  .legend { left: 8px; top: auto; bottom: 8px; transform: none; padding: 8px 8px 8px 6px; }
+  /* 좁은 화면: 지도 아래쪽에 가로 막대 */
+  .legend {
+    left: 10px; right: 10px; top: auto; bottom: 6px; transform: none;
+    display: block; padding: 6px 12px 4px;
+  }
+  .legend .cap { display: none; }
+  .legend .bar { width: 100%; height: 8px; flex-direction: row; border-radius: 4px; }
+  .legend .bar b { left: var(--p); right: auto; top: 0; bottom: 0; width: 2px; height: auto; margin: 0 0 0 -1px; }
+  .legend .bar b.key { width: 4px; height: auto; margin: 0 0 0 -2px; }
+  .legend .lab { height: 16px; min-width: 0; }
+  .legend .lab span { left: var(--p); top: 3px; transform: translateX(-50%); font-size: 10.5px; }
+  .legend .lab span.odd { display: none; }
+  .legend .lab span:first-child { transform: none; }
+  .legend .mark { display: none !important; }
   .hint { display: none; }
 }
 
-/* ───────── 도착지 표 */
+/* ───────── 도시 소요시간 표 */
 .stats { width: 100%; border-collapse: collapse; font-size: 14px; }
 .stats th {
   padding: 0 0 6px; text-align: left; font-weight: 400; font-size: 12px; color: var(--muted);
-  border-bottom: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule); white-space: nowrap;
 }
-.stats td { padding: 7px 0; border-bottom: 1px solid var(--rule); vertical-align: middle; }
-.stats th:nth-child(2), .stats td:nth-child(2) { text-align: right; padding-right: 16px; }
+.stats td { padding: 6px 0; border-bottom: 1px solid var(--rule); vertical-align: middle; }
 .stats td:nth-child(1) { font-weight: 500; white-space: nowrap; }
-.stats td:nth-child(2) { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.stats td:nth-child(3) { color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.stats td:nth-child(4), .stats th:nth-child(4) { width: 92px; text-align: right; }
+.stats th:nth-child(2), .stats td:nth-child(2),
+.stats th:nth-child(3), .stats td:nth-child(3) { text-align: right; padding-left: 10px; }
+.stats td:nth-child(2), .stats td:nth-child(3) { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* 지금 보고 있는 방향을 진하게 */
+.stats th.on { color: var(--ink); font-weight: 600; }
+.stats td.on { color: var(--ink); font-weight: 700; font-size: 15px; }
+.stats td:nth-child(4), .stats th:nth-child(4) { width: 96px; text-align: right; }
 .stats .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 8px; vertical-align: 0; }
 .stats svg { display: block; margin-left: auto; overflow: visible; }
 .stats svg path { fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-linejoin: round; }
 .stats svg circle { fill: var(--ink); stroke: var(--sea); stroke-width: 1.5; }
 
 @media (max-width: 420px) {
-  .stats th:nth-child(3), .stats td:nth-child(3) { font-size: 12px; }
-  .stats td:nth-child(4), .stats th:nth-child(4) { width: 70px; }
+  .stats { font-size: 13px; }
+  .stats td:nth-child(4), .stats th:nth-child(4) { width: 72px; }
 }
 
 /* ───────── 자료 설명 */

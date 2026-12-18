@@ -10,22 +10,51 @@
   // ───────────────────────────────────────────── 설정
   var LOOP_SEC = 30;                 // 24시간을 몇 초에 보여 줄지
   var STEP = 30, MAX_MIN = 600;      // 색 띠 간격(분), 색이 끝나는 시간(분)
-  var STAT_CITIES = ['대전', '강릉', '광주', '부산'];
+  var FIELD_ALPHA = 0.62;            // 색 띠 불투명도 (낮출수록 투명)
   var FONT = '"Pretendard","Malgun Gothic","Apple SD Gothic Neo",sans-serif';
-  // 지도 색: 바꾸고 싶으면 여기와 아래 색 띠(ramp)만 고치면 된다
-  var SEA = '#f3f6fa', LAND = '#e1e7ee';          // 바다, 색을 칠하지 않는 땅
+  // 지도 색: 바탕·글자·도로 색은 여기, 색 띠와 등치선 색은 아래 TONES 에서 고친다
+  var SEA = '#f3f6fa', LAND = '#ffffff';          // 바다, 땅 바탕
   var INK = '#16202e', INK2 = '#33404f';          // 지도 위 글자
-  var HALO = 'rgba(255,255,255,.92)';             // 글자 테두리
-  var ISO = 'rgba(255,255,255,.9)';               // 1시간 선
-  var COAST = 'rgba(40,55,80,.38)';               // 해안선
-  var NET = 'rgba(30,42,62,.26)';                 // 전체 고속도로
-  var LINK_CASE = 'rgba(255,255,255,.8)', LINK = 'rgba(22,32,46,.88)';   // 자료가 있는 구간
+  var HALO = 'rgba(255,255,255,.94)';             // 글자 테두리
+  var COAST = 'rgba(40,55,80,.45)';               // 해안선
+  var NET = 'rgba(30,42,62,.5)';                  // 전체 고속도로 (색 띠 아래에 깔려 옅게 보인다)
+  var ROUTE_CASE = 'rgba(255,255,255,.85)', ROUTE = 'rgba(14,21,34,.96)';   // 도시 간 주요 경로 (진하게)
+  var ROUTE_W = 2.4;                               // 주요 경로 선 굵기(px)
+  var SEOUL = '#1f4fd6';                           // 서울 (따로 색칠하는 레이어)
+  var KEY_HOUR = 6, KEY_COLOR = '#e02424', KEY_W = 3.6;   // 강조할 등치선: 6시간 선만 붉게, 굵게
+  var ACTIVE = '#1f56c4';                          // 지금 보고 있는 방향의 시간 글자색
+  var CITY = '#1d2a44', GATE = '#1f56c4';         // 도시 아이콘, 요금소 이름표
 
   var thresholds = d3.range(STEP, MAX_MIN + 1, STEP);              // 30, 60, … 600
-  var ramp = d3.interpolateRgbBasis([                              // 가까움(밝음) → 멂(어두움)
-    '#fffbe0', '#fff0ae', '#ffdd7d', '#ffc45f', '#ffa65b', '#fb8862', '#f06d73',
-    '#de5a89', '#c44f9f', '#a24eb1', '#7f53bb', '#6060c2', '#4a6fc4']);
+
+  // 색 톤: TONE 을 바꾸면 색 띠·등치선·범례가 함께 바뀐다. 주소 뒤에 ?tone=이름 을 붙이면 그 톤으로 미리 볼 수 있다
+  var TONE = 'weather';
+  var TONES = {
+    // 기상청 기온 분포도 계열: 파랑 → 초록 → 노랑 → 빨강 → 보라
+    weather: { fill: ['#3f74d8', '#49a2e6', '#58cbd6', '#5fc890', '#a4d75c', '#f0e04e', '#f7b53d', '#f08b33', '#e55b2f', '#d23232', '#b3265c', '#8b2b8d'] },
+    // 날씨 지도 계열: 하늘색 단색, 멀수록 진하게
+    sky: { fill: ['#f4f9ff', '#dcecfb', '#bfdcf6', '#9cc8ee', '#76b0e4', '#5596d6', '#3d7cc4', '#2c63ad', '#214d92', '#183a76'] },
+    // 처음 쓰던 톤: 노랑 → 주황 → 분홍 → 보라
+    sunset: {
+      fill: ['#fffbe0', '#fff0ae', '#ffdd7d', '#ffc45f', '#ffa65b', '#fb8862', '#f06d73', '#de5a89', '#c44f9f', '#a24eb1', '#7f53bb', '#6060c2', '#4a6fc4'],
+      line: ['#d99000', '#ee7a12', '#e5502a', '#d5355a', '#b62d82', '#8a36a6', '#6244b8', '#3f55b8', '#2a62b0', '#1f6aa8']
+    }
+  };
+  var asked = (location.search.match(/[?&]tone=([a-z]+)/) || [])[1];
+  var tone = TONES[asked] || TONES[TONE] || TONES.weather;
+  var ramp = d3.interpolateRgbBasis(tone.fill);                    // 색 띠: 0 → 10시간
   var colors = d3.range(thresholds.length + 1).map(function (i) { return ramp(i / thresholds.length); });
+  var lineRamp = tone.line ? d3.interpolateRgbBasis(tone.line) : null;
+  function lineColor(min) {                                        // 등치선: 정해 둔 색이 없으면 색 띠보다 진하게
+    if (min === KEY_HOUR * 60) return KEY_COLOR;
+    if (lineRamp) return lineRamp(Math.max(0, Math.min(1, (min / 60 - 1) / (MAX_MIN / 60 - 1))));
+    return d3.rgb(ramp(Math.min(1, min / MAX_MIN))).darker(0.9).formatHex();
+  }
+  function blend(c) {                                              // 흰 바탕 위에 FIELD_ALPHA 로 얹었을 때 보이는 색
+    var r = d3.rgb(c), a = FIELD_ALPHA;
+    return d3.rgb(r.r * a + 255 * (1 - a), r.g * a + 255 * (1 - a), r.b * a + 255 * (1 - a)).formatHex();
+  }
+  var shown = colors.map(blend);
 
   // ───────────────────────────────────────────── 자료 풀기
   var g = D.grid, N = g.w * g.h;
@@ -57,9 +86,16 @@
     return p;
   }
   var fieldPath = ringsPath(D.land.field);
-  var dimPath = ringsPath(D.land.kr.concat(D.land.other));
+  var seoulRings = D.land.seoul || [], seoulPath = ringsPath(seoulRings);
+  var seoulCenter = (function () {                 // '서울' 글자를 놓을 자리 (경계 상자의 가운데)
+    if (!seoulRings.length) return null;
+    var r = seoulRings[0], x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+    for (var i = 0; i < r.length; i += 2) { x0 = Math.min(x0, r[i]); x1 = Math.max(x1, r[i]); y0 = Math.min(y0, r[i + 1]); y1 = Math.max(y1, r[i + 1]); }
+    return { x: (x0 + x1) / 2, y: (y0 + y1) / 2 };
+  })();
   var netPath = linesPath(D.net);
   var hit = document.createElement('canvas').getContext('2d');      // 육지 안인지 확인용
+  var off = document.createElement('canvas'), octx = off.getContext('2d');   // 색 띠를 따로 그려서 반투명으로 얹는다
 
   // 처음 보여 줄 범위: 본토 + 제주
   var focus = (function () {
@@ -101,7 +137,11 @@
     var h0 = Math.floor(t) % 24, h1 = (h0 + 1) % 24, f = t - Math.floor(t);
     return arr[h0] + (arr[h1] - arr[h0]) * f;
   }
-  function bandColor(min) { return colors[Math.min(colors.length - 1, Math.floor(min / STEP))]; }
+  function hhmm(min) {              // 02:40 꼴
+    var m = Math.round(min), h = Math.floor(m / 60), r = m % 60;
+    return (h < 10 ? '0' : '') + h + ':' + (r < 10 ? '0' : '') + r;
+  }
+  function bandColor(min) { return shown[Math.min(shown.length - 1, Math.floor(min / STEP))]; }
 
   // ───────────────────────────────────────────── 시간대 줄, 표, 범례
   d3.range(24).forEach(function (h) {
@@ -116,13 +156,13 @@
     out: {
       label: '지방방향',
       lede: '이 시간대 속도로 달릴 때 수도권 요금소에서 각 지점까지 걸리는 시간입니다.',
-      place: '도착지', link: ' 이 구간 끝까지',
+      link: ' 이 구간 끝까지',
       note: '지방방향은 수도권 요금소에서 출발해 경로 순서대로 구간 소요시간을 더한 값입니다.'
     },
     'in': {
       label: '서울방향',
       lede: '이 시간대 속도로 달릴 때 각 지점에서 수도권 요금소까지 걸리는 시간입니다.',
-      place: '출발지', link: ' 이 구간 시작에서 요금소까지',
+      link: ' 이 구간 시작에서 요금소까지',
       note: '서울방향은 경로 역순으로 구간 소요시간을 더한 값입니다. 각 지점에서 수도권 요금소까지 남은 시간이라 경로 첫 구간이 가장 큽니다.'
     }
   };
@@ -136,6 +176,8 @@
     o.hours = decodeGrid(src.grid);
     o.linkPath = linesPath(src.links.map(function (l) { return l.p; }));
     o.linkPaths = src.links.map(function (l) { return linesPath([l.p]); });
+    var main = src.links.filter(function (l) { return l.m; });
+    o.routePath = linesPath((main.length ? main : src.links).map(function (l) { return l.p; }));
     o.cityByName = {};
     src.cities.forEach(function (c) { o.cityByName[c.name] = c; });
     o.cityOrder = src.cities.slice().sort(function (a, b) {
@@ -145,25 +187,44 @@
     return (dirCache[key] = o);
   }
 
-  function buildStats() {
-    var names = STAT_CITIES.filter(function (n) { return A.cityByName[n]; });
-    // 두 방향을 같은 눈금으로 그려서 방향을 바꿔도 비교할 수 있게 한다
-    A.statMax = d3.max(Object.keys(D.dirs), function (k) {
-      return d3.max(D.dirs[k].cities, function (c) { return names.indexOf(c.name) >= 0 ? d3.max(c.T) : 0; });
+  // 도시 소요시간 표: data/city_times.js 가 있으면 그 값을 쓰고, 없으면 data.js 의 값을 쓴다
+  var cityTable = (function () {
+    var rows = {}, order = [];
+    Object.keys(D.dirs).forEach(function (k) {
+      D.dirs[k].cities.forEach(function (c) {
+        if (!rows[c.name]) { rows[c.name] = { name: c.name, gate: c.gate }; order.push(c.name); }
+        rows[c.name][k] = c.T;
+      });
     });
-    var body = $('stats').tBodies[0];
+    (window.CITY_TIMES || []).forEach(function (r) {
+      if (!rows[r.name]) return;
+      ['out', 'in'].forEach(function (k) { if (r[k] && r[k].length === 24) rows[r.name][k] = r[k]; });
+    });
+    return order.map(function (n) { return rows[n]; });
+  })();
+  var cityRow = {};
+  cityTable.forEach(function (r) { cityRow[r.name] = r; });
+  function cityTimes(name) { var r = cityRow[name]; return r && r[A.key]; }
+  var statMax = d3.max(cityTable, function (r) { return Math.max(d3.max(r.out || [0]), d3.max(r['in'] || [0])); });
+  var statRows = [];
+
+  function buildStats() {
+    var body = $('stats').tBodies[0], head = $('stats').tHead.rows[0];
     body.innerHTML = '';
-    $('stats').tHead.rows[0].cells[0].textContent = A.text.place;
-    A.statRows = names.map(function (n) {
-      var c = A.cityByName[n], tr = document.createElement('tr');
-      var path = c.T.map(function (v, h) {
-        return (h ? 'L' : 'M') + (h / 23 * SW).toFixed(1) + ',' + (SH - 2 - v / A.statMax * (SH - 4)).toFixed(1);
-      }).join('');
-      tr.innerHTML = '<td><span class="sw"></span>' + n + '</td><td></td><td></td>' +
-        '<td><svg width="' + SW + '" height="' + SH + '" viewBox="0 0 ' + SW + ' ' + SH + '" role="img" aria-label="' +
-        n + ' 하루 변화"><path d="' + path + '"/><circle r="3"/></svg></td>';
+    head.cells[1].className = A.key === 'out' ? 'on' : '';
+    head.cells[2].className = A.key === 'in' ? 'on' : '';
+    statRows = cityTable.map(function (r) {
+      var tr = document.createElement('tr'), T = r[A.key];
+      var path = T ? T.map(function (v, h) {
+        return (h ? 'L' : 'M') + (h / 23 * SW).toFixed(1) + ',' + (SH - 2 - v / statMax * (SH - 4)).toFixed(1);
+      }).join('') : '';
+      tr.innerHTML = '<td><span class="sw"></span>' + r.gate + ' ↔ ' + r.name + '</td><td></td><td></td>' +
+        '<td>' + (T ? '<svg width="' + SW + '" height="' + SH + '" viewBox="0 0 ' + SW + ' ' + SH + '" role="img" aria-label="' +
+        r.name + ' ' + A.text.label + ' 하루 변화"><path d="' + path + '"/><circle r="3"/></svg>' : '') + '</td>';
+      tr.cells[1].className = A.key === 'out' ? 'on' : '';
+      tr.cells[2].className = A.key === 'in' ? 'on' : '';
       body.appendChild(tr);
-      return { c: c, min: d3.min(c.T), sw: tr.querySelector('.sw'), time: tr.cells[1], diff: tr.cells[2], dot: tr.querySelector('circle') };
+      return { r: r, sw: tr.querySelector('.sw'), out: tr.cells[1], 'in': tr.cells[2], dot: tr.querySelector('circle') };
     });
   }
 
@@ -174,11 +235,11 @@
         return DIR_TEXT[k].label + ' 경로 ' + D.dirs[k].paths + '개, 구간 ' + D.dirs[k].links.length + '개';
       }).join(' / ') + '입니다.',
       A.text.note + ' 수도권 요금소는 ' + gates + ' 입니다.',
-      '여러 경로가 같은 구간을 지나면 그중 ' + D.meta.agg + '값을 씁니다.',
+      '도시 소요시간은 구간별 주요 경로의 전체 소요시간으로, 별도 표(data/city_times.csv)에서 읽습니다. 부산은 대동TG 기준입니다.',
+      '색으로 칠한 값은 여러 경로가 같은 구간을 지나면 그중 ' + D.meta.agg + '값이라, 도시 소요시간과 차이가 날 수 있습니다.',
       '고속도로 위의 색은 자료 값 그대로입니다. 고속도로에서 떨어진 곳은 가까운 구간까지 직선거리를 시속 ' + D.meta.offSpeed + 'km로 간다고 보고 시간을 더한 추정값입니다.',
       '재생 중에는 앞뒤 시간대 값을 이어서 보여 주고, 멈추면 정시 값을 보여 줍니다.',
-      '지도에 적힌 도시 시간은 각 경로의 지방 쪽 끝 지점 기준입니다(부산은 대동TG, 춘천은 남춘천IC).',
-      '도로망은 roadplus SHP, 해안선은 Natural Earth 자료입니다.'
+      '도로망은 roadplus SHP, 해안선과 서울 경계는 Natural Earth 자료입니다. 섬은 표시하지 않습니다.'
     ].map(function (s) { return '<li>' + s + '</li>'; }).join('');
   }
 
@@ -197,20 +258,23 @@
     }
   }
 
+  // 범례: 넓은 화면은 세로 막대, 좁은 화면은 지도 아래 가로 막대 (방향은 CSS 가 정한다)
   var legend = $('legend'), legendMark;
   (function () {
-    var seg = window.matchMedia('(max-width: 880px)').matches ? 7 : 12, every = seg < 10 ? 2 : 1;
-    var html = '<div class="cap">소요시간</div><div class="bar" style="height:' + seg * colors.length + 'px">';
-    colors.forEach(function (c) { html += '<i style="background:' + c + '"></i>'; });
+    var html = '<div class="cap">소요시간</div><div class="bar">';
+    shown.forEach(function (c) { html += '<i style="background:' + c + '"></i>'; });
+    for (var m = 60; m <= MAX_MIN; m += 60) {            // 1시간마다 등치선 색
+      html += '<b' + (m === KEY_HOUR * 60 ? ' class="key"' : '') + ' style="--p:' + (m / STEP / colors.length * 100) + '%;background:' + lineColor(m) + '"></b>';
+    }
     html += '</div><div class="lab">';
-    for (var h = 0; h <= MAX_MIN / 60; h += every) {
-      html += '<span style="top:' + (h * 60 / STEP / colors.length * 100) + '%">' + (h ? h + '시간' : '0') + '</span>';
+    for (var h = 0; h <= MAX_MIN / 60; h++) {
+      html += '<span class="' + (h % 2 ? 'odd' : '') + '" style="--p:' + (h * 60 / STEP / colors.length * 100) + '%">' + (h ? h + '시간' : '0') + '</span>';
     }
     html += '<i class="mark"></i></div>';
     legend.innerHTML = html;
     legendMark = legend.querySelector('.mark');
-    legendMark.style.left = '-22px';
   })();
+  var narrow = window.matchMedia('(max-width: 880px)');
 
   // ───────────────────────────────────────────── 시간 갱신
   function updateField() {
@@ -230,13 +294,15 @@
     fillEl.style.width = ((t + 0.5) % 24) / 24 * 100 + '%';
     ticker.setAttribute('aria-valuenow', h);
     ticker.setAttribute('aria-valuetext', hourName(h));
-    A.statRows.forEach(function (r) {
-      var v = lerpAt(r.c.T), d = v - r.min;
-      r.sw.style.background = bandColor(v);
-      r.time.textContent = fmt(v);
-      r.diff.textContent = d < 1 ? '가장 빠름' : '+' + fmt(d);
-      r.dot.setAttribute('cx', (Math.min(t, 23) / 23 * SW).toFixed(1));
-      r.dot.setAttribute('cy', (SH - 2 - v / A.statMax * (SH - 4)).toFixed(1));
+    statRows.forEach(function (o) {
+      var T = o.r[A.key];
+      o.out.textContent = o.r.out ? hhmm(lerpAt(o.r.out)) : '';
+      o['in'].textContent = o.r['in'] ? hhmm(lerpAt(o.r['in'])) : '';
+      if (!T) { o.sw.style.background = 'transparent'; return; }
+      var v = lerpAt(T);
+      o.sw.style.background = bandColor(v);
+      o.dot.setAttribute('cx', (Math.min(t, 23) / 23 * SW).toFixed(1));
+      o.dot.setAttribute('cy', (SH - 2 - v / statMax * (SH - 4)).toFixed(1));
     });
   }
 
@@ -266,15 +332,15 @@
   }
 
   // ───────────────────────────────────────────── 그리기
-  function trace(mp) {
-    ctx.beginPath();
+  function trace(c, mp) {
+    c.beginPath();
     for (var a = 0; a < mp.coordinates.length; a++) {
       var poly = mp.coordinates[a];
       for (var b = 0; b < poly.length; b++) {
         var r = poly[b];
-        ctx.moveTo(r[0][0], r[0][1]);
-        for (var i = 1; i < r.length; i++) ctx.lineTo(r[i][0], r[i][1]);
-        ctx.closePath();
+        c.moveTo(r[0][0], r[0][1]);
+        for (var i = 1; i < r.length; i++) c.lineTo(r[i][0], r[i][1]);
+        c.closePath();
       }
     }
   }
@@ -291,98 +357,175 @@
     return ctx.measureText(text).width;
   }
 
+  function pill(x, y, w, h, r, fill, stroke) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+    ctx.fillStyle = fill; ctx.fill();
+    if (stroke) { ctx.lineWidth = 1; ctx.strokeStyle = stroke; ctx.stroke(); }
+  }
+  function plain(text, x, y, font, color, align) {
+    ctx.font = font; ctx.textAlign = align || 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = color; ctx.fillText(text, x, y);
+  }
+
   function draw() {
-    var k = view.k, tx = view.x, ty = view.y;
+    var k = view.k, tx = view.x, ty = view.y, i;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = SEA;
     ctx.fillRect(0, 0, W, H);
 
+    // 1) 땅 바탕 + 전체 고속도로(옅게)
     ctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * tx, dpr * ty);
+    ctx.lineJoin = ctx.lineCap = 'round';
     ctx.fillStyle = LAND;
-    ctx.fill(dimPath);
     ctx.fill(fieldPath);
-
-    // 소요시간 색 띠: 육지 안쪽에만
     ctx.save();
     ctx.clip(fieldPath);
-    ctx.beginPath();
-    ctx.rect(g.x0, g.y0, g.w, g.h);
-    ctx.clip();
-    ctx.fillStyle = colors[0];
-    ctx.fillRect(g.x0, g.y0, g.w, g.h);
-    ctx.translate(g.x0, g.y0);
-    for (var i = 0; i < polys.length; i++) {
-      trace(polys[i]);
-      ctx.fillStyle = colors[i + 1];
-      ctx.fill('evenodd');
-    }
-    ctx.lineWidth = 1.2 / k;
-    ctx.strokeStyle = ISO;
-    for (var j = 0; j < polys.length; j++) {            // 1시간마다 흰 선
-      if (polys[j].value % 60) continue;
-      trace(polys[j]);
-      ctx.stroke();
-    }
+    ctx.lineWidth = 0.9 / k; ctx.strokeStyle = NET; ctx.stroke(netPath);
     ctx.restore();
 
-    ctx.lineJoin = ctx.lineCap = 'round';
-    ctx.lineWidth = 0.8 / k;
-    ctx.strokeStyle = COAST;
-    ctx.stroke(fieldPath);
+    // 2) 칸 단위 소요시간: 따로 그린 뒤 반투명으로 얹는다
+    octx.setTransform(1, 0, 0, 1, 0, 0);
+    octx.clearRect(0, 0, off.width, off.height);
+    octx.save();
+    octx.setTransform(dpr * k, 0, 0, dpr * k, dpr * tx, dpr * ty);
+    octx.clip(fieldPath);
+    octx.fillStyle = colors[0];
+    octx.fillRect(g.x0, g.y0, g.w, g.h);
+    octx.translate(g.x0, g.y0);
+    for (i = 0; i < polys.length; i++) {
+      trace(octx, polys[i]);
+      octx.fillStyle = colors[i + 1];
+      octx.fill('evenodd');
+    }
+    octx.restore();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = FIELD_ALPHA;
+    ctx.drawImage(off, 0, 0);
+    ctx.globalAlpha = 1;
 
-    // 도로망: 전체 고속도로(옅게) + 자료가 있는 구간(진하게)
-    ctx.lineWidth = 0.8 / k; ctx.strokeStyle = NET; ctx.stroke(netPath);
-    ctx.lineWidth = 3.4 / k; ctx.strokeStyle = LINK_CASE; ctx.stroke(A.linkPath);
-    ctx.lineWidth = 1.4 / k; ctx.strokeStyle = LINK; ctx.stroke(A.linkPath);
-    if (hoverLink >= 0) {
-      ctx.lineWidth = 7 / k; ctx.strokeStyle = '#fff'; ctx.stroke(A.linkPaths[hoverLink]);
-      ctx.lineWidth = 3.6 / k; ctx.strokeStyle = INK; ctx.stroke(A.linkPaths[hoverLink]);
+    // 3) 등치선: 1시간마다, 시간별 색. KEY_HOUR(6시간) 선만 붉게, 굵게
+    ctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * tx, dpr * ty);
+    ctx.save();
+    ctx.clip(fieldPath);
+    ctx.translate(g.x0, g.y0);
+    var keyPoly = null;
+    for (i = 0; i < polys.length; i++) {
+      if (polys[i].value % 60) continue;
+      if (polys[i].value === KEY_HOUR * 60) { keyPoly = polys[i]; continue; }
+      trace(ctx, polys[i]);
+      ctx.lineWidth = 3.6 / k; ctx.strokeStyle = 'rgba(255,255,255,.8)'; ctx.stroke();
+      ctx.lineWidth = 1.9 / k; ctx.strokeStyle = lineColor(polys[i].value); ctx.stroke();
+    }
+    if (keyPoly) {                                        // 다른 선 위에 그린다
+      trace(ctx, keyPoly);
+      ctx.lineWidth = (KEY_W + 2.2) / k; ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.stroke();
+      ctx.lineWidth = KEY_W / k; ctx.strokeStyle = KEY_COLOR; ctx.stroke();
+    }
+    ctx.restore();
+    ctx.lineWidth = 0.9 / k; ctx.strokeStyle = COAST; ctx.stroke(fieldPath);
+
+    // 4) 서울: 따로 색칠
+    if (seoulRings.length) {
+      ctx.save();
+      ctx.shadowColor = 'rgba(14,21,34,.35)'; ctx.shadowBlur = 6 * dpr; ctx.shadowOffsetY = 1.5 * dpr;
+      ctx.fillStyle = SEOUL; ctx.fill(seoulPath);
+      ctx.restore();
+      ctx.lineWidth = 2.2 / k; ctx.strokeStyle = '#fff'; ctx.stroke(seoulPath);
     }
 
-    // 여기부터 화면 좌표
+    // 5) 도시 간 주요 경로(진하게)
+    ctx.lineWidth = (ROUTE_W + 2.4) / k; ctx.strokeStyle = ROUTE_CASE; ctx.stroke(A.routePath);
+    ctx.lineWidth = ROUTE_W / k; ctx.strokeStyle = ROUTE; ctx.stroke(A.routePath);
+    if (hoverLink >= 0) {
+      ctx.lineWidth = 8 / k; ctx.strokeStyle = '#fff'; ctx.stroke(A.linkPaths[hoverLink]);
+      ctx.lineWidth = 4.2 / k; ctx.strokeStyle = ACTIVE; ctx.stroke(A.linkPaths[hoverLink]);
+    }
+
+    // 6) 서울 이름, 도시 아이콘과 양방향 소요시간, 요금소 이름 (화면 좌표)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    var boxes = [];
-    var zoomed = k > fitK * 1.9;
-    A.origins.forEach(function (o) {
-      var x = o.x * k + tx, y = o.y * k + ty;
-      ctx.beginPath(); ctx.arc(x, y, 3.6, 0, 6.2832);
-      ctx.fillStyle = '#fff'; ctx.fill();
-      ctx.lineWidth = 1.8; ctx.strokeStyle = INK; ctx.stroke();
-      if (zoomed) label(o.name, x + 8, y, { size: 11.5 });
-    });
+    var boxes = [], small = W < 520, R = small ? 14 : 17;
     function free(b) {
       return b[0] > 2 && b[2] < W - 2 && !boxes.some(function (o) { return b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]; });
     }
     var pts = A.cityOrder.map(function (c) { return { c: c, x: c.x * k + tx, y: c.y * k + ty }; })
-      .filter(function (p) { return p.x > -20 && p.y > -20 && p.x < W + 20 && p.y < H + 20; });
-    pts.forEach(function (p) { boxes.push([p.x - 5, p.y - 5, p.x + 5, p.y + 5]); });
+      .filter(function (p) { return p.x > -30 && p.y > -30 && p.x < W + 30 && p.y < H + 30; });
+    var gates = A.origins.map(function (o) { return { o: o, x: o.x * k + tx, y: o.y * k + ty }; });
+    pts.forEach(function (p) { boxes.push([p.x - R, p.y - R, p.x + R, p.y + R]); });
+    gates.forEach(function (q) { boxes.push([q.x - 5, q.y - 5, q.x + 5, q.y + 5]); });
+    if (seoulCenter) {
+      var sx = seoulCenter.x * k + tx, sy = seoulCenter.y * k + ty, sf = '700 ' + (small ? 11 : 13) + 'px ' + FONT;
+      plain('서울', sx, sy + 0.5, sf, '#fff');
+      boxes.push([sx - 16, sy - 9, sx + 16, sy + 9]);
+    }
+
+    // 도시: 동그라미 안에 지명, 그 아래에 [수도권→지방 | 지방→수도권] 시간
+    var nameFont = '600 ' + (small ? 10.5 : 12) + 'px ' + FONT;
+    var capFont = '500 9.5px ' + FONT, tFont = '700 ' + (small ? 11.5 : 13) + 'px ' + FONT;
     pts.forEach(function (p) {
-      var name = p.c.name, time = fmt(lerpAt(p.c.T));
-      ctx.font = '700 12.5px ' + FONT;
-      var wn = ctx.measureText(name + ' ').width, w0 = ctx.measureText(name).width;
-      ctx.font = '500 12.5px ' + FONT;
-      var wt = ctx.measureText(time).width;
-      ctx.beginPath(); ctx.arc(p.x, p.y, 3.2, 0, 6.2832);
-      ctx.fillStyle = INK; ctx.fill();
+      ctx.beginPath(); ctx.arc(p.x, p.y, R, 0, 6.2832);
+      ctx.fillStyle = CITY; ctx.fill();
       ctx.lineWidth = 1.6; ctx.strokeStyle = '#fff'; ctx.stroke();
-      // 자리를 차례로 찾아본다: 오른쪽, 왼쪽, 아래, 위. 그래도 겹치면 이름만, 그래도 안 되면 점만.
-      var tries = [[wn + wt, true], [w0, false]], done = false;
-      for (var a = 0; a < tries.length && !done; a++) {
-        var tw = tries[a][0];
-        var spots = [[p.x + 8, p.y], [p.x - 8 - tw, p.y], [p.x + 6, p.y + 13], [p.x + 6, p.y - 13],
-                     [p.x - 6 - tw, p.y + 13], [p.x - 6 - tw, p.y - 13]];
-        for (var q = 0; q < spots.length && !done; q++) {
-          var bx = [spots[q][0] - 2, spots[q][1] - 8, spots[q][0] + tw + 2, spots[q][1] + 8];
-          if (!free(bx)) continue;
-          label(name, spots[q][0], spots[q][1], { weight: 700, size: 12.5 });
-          if (tries[a][1]) label(time, spots[q][0] + wn, spots[q][1], { weight: 500, size: 12.5, color: INK2 });
-          boxes.push(bx);
-          done = true;
-        }
+      plain(p.c.name, p.x, p.y + 0.5, nameFont, '#fff');
+      var row = cityRow[p.c.name] || {}, gate = row.gate || p.c.gate || '서울';
+      var cells = [
+        { key: 'out', cap: gate + ' ▸ ' + p.c.name, T: row.out },
+        { key: 'in', cap: p.c.name + ' ▸ ' + gate, T: row['in'] }
+      ].filter(function (c) { return c.T; });
+      if (!cells.length) return;
+      var pad = small ? 6 : 8, w = 0, h = small ? 18 : 35;
+      cells.forEach(function (c) {
+        c.text = hhmm(lerpAt(c.T));
+        ctx.font = tFont; c.w = ctx.measureText(c.text).width;
+        if (!small) { ctx.font = capFont; c.w = Math.max(c.w, ctx.measureText(c.cap).width); }
+        c.w += pad * 2; w += c.w;
+      });
+      // 자리는 아래, 오른쪽, 왼쪽, 위, 아래 오른쪽·왼쪽 순서로 찾는다
+      var spots = [[p.x - w / 2, p.y + R + 3], [p.x + R + 4, p.y - h / 2], [p.x - R - 4 - w, p.y - h / 2], [p.x - w / 2, p.y - R - 3 - h],
+                   [p.x + R - 4, p.y + R - 2], [p.x - R + 4 - w, p.y + R - 2], [p.x - w / 2, p.y + R + 3]];
+      for (var q = 0; q < spots.length; q++) {
+        var bx = [spots[q][0], spots[q][1], spots[q][0] + w, spots[q][1] + h];
+        if (q < spots.length - 1 && !free(bx)) continue;
+        pill(bx[0], bx[1], w, h, 6, '#fff', 'rgba(22,32,46,.3)');
+        var cx = bx[0];
+        cells.forEach(function (c, n) {
+          var on = c.key === A.key;
+          if (n) { ctx.beginPath(); ctx.moveTo(cx + 0.5, bx[1] + 4); ctx.lineTo(cx + 0.5, bx[1] + h - 4); ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(22,32,46,.18)'; ctx.stroke(); }
+          if (small) plain(c.text, cx + c.w / 2, bx[1] + h / 2 + 0.5, tFont, on ? ACTIVE : INK2);
+          else {
+            plain(c.cap, cx + c.w / 2, bx[1] + 10, capFont, on ? ACTIVE : '#6b7789');
+            plain(c.text, cx + c.w / 2, bx[1] + 24.5, tFont, on ? ACTIVE : INK);
+          }
+          cx += c.w;
+        });
+        boxes.push(bx);
+        break;
       }
     });
 
-    // 1시간 선 이름표: 서울TG → 부산 방향 직선 위에서 선과 만나는 곳
+    var gateFont = '600 ' + (small ? 10 : 11) + 'px ' + FONT;
+    gates.forEach(function (q) {
+      ctx.beginPath(); ctx.arc(q.x, q.y, 4, 0, 6.2832);
+      ctx.fillStyle = '#fff'; ctx.fill();
+      ctx.lineWidth = 2; ctx.strokeStyle = GATE; ctx.stroke();
+      ctx.font = gateFont;
+      var w = ctx.measureText(q.o.name).width + 10, h = small ? 15 : 17;
+      var spots = [[q.x + 7, q.y - h / 2], [q.x - 7 - w, q.y - h / 2], [q.x - w / 2, q.y - 7 - h], [q.x - w / 2, q.y + 7],
+                   [q.x + 6, q.y - h - 3], [q.x - 6 - w, q.y - h - 3], [q.x + 6, q.y + 3], [q.x - 6 - w, q.y + 3]];
+      for (var n = 0; n < spots.length; n++) {
+        var bx = [spots[n][0], spots[n][1], spots[n][0] + w, spots[n][1] + h];
+        if (!free(bx)) continue;
+        pill(bx[0], bx[1], w, h, h / 2, '#fff', GATE);
+        plain(q.o.name, bx[0] + w / 2, bx[1] + h / 2 + 0.5, gateFont, GATE);
+        boxes.push(bx);
+        break;
+      }
+    });
+
+    // 7) 등치선 이름표: 첫 요금소 → 부산 방향 직선 위에서 선과 만나는 곳
     var o = A.origins[0], e = A.cityByName['부산'];
     if (o && e) {
       var prev = null, next = 60, M = 260;
@@ -394,7 +537,7 @@
           var f = (next - prev.v) / (v - prev.v);
           var lx = (prev.x + (wx - prev.x) * f) * k + tx, ly = (prev.y + (wy - prev.y) * f) * k + ty;
           if (free([lx - 22, ly - 8, lx + 22, ly + 8]) && onLand((lx - tx) / k, (ly - ty) / k)) {
-            label(next / 60 + '시간', lx, ly, { size: 11, weight: 600, align: 'center', color: INK2 });
+            label(next / 60 + '시간', lx, ly, { size: 11, weight: 700, align: 'center', color: d3.rgb(lineColor(next)).darker(0.6).formatHex() });
             boxes.push([lx - 22, ly - 8, lx + 22, ly + 8]);
           }
           while (next <= v) next += 60;
@@ -428,7 +571,7 @@
     tip.style.left = Math.max(6, pointer.x + 16 + tw > W ? pointer.x - 16 - tw : pointer.x + 16) + 'px';
     tip.style.top = Math.max(6, pointer.y + 16 + th > H ? pointer.y - 12 - th : pointer.y + 16) + 'px';
     legendMark.style.display = 'block';
-    legendMark.style.top = Math.min(1, shown / (STEP * colors.length)) * 100 + '%';
+    legendMark.style.setProperty('--p', Math.min(1, shown / (STEP * colors.length)) * 100 + '%');
   }
 
   // ───────────────────────────────────────────── 한 장면
@@ -505,8 +648,9 @@
 
   function fitTransform() {
     var fw = focus[2] - focus[0], fh = focus[3] - focus[1];
-    var k = Math.min(W / fw, H / fh) * 0.93;
-    return d3.zoomIdentity.translate(W / 2 - k * (focus[0] + fw / 2), H / 2 - k * (focus[1] + fh / 2)).scale(k);
+    var bottom = narrow.matches ? 46 : 0;                  // 좁은 화면은 아래쪽 가로 범례 자리를 비운다
+    var k = Math.min(W / fw, (H - bottom) / fh) * 0.93;
+    return d3.zoomIdentity.translate(W / 2 - k * (focus[0] + fw / 2), (H - bottom) / 2 - k * (focus[1] + fh / 2)).scale(k);
   }
   function resize() {
     var r = wrap.getBoundingClientRect();
@@ -515,6 +659,7 @@
     dpr = Math.min(window.devicePixelRatio || 1, 2);
     canvas.width = Math.round(W * dpr);
     canvas.height = Math.round(H * dpr);
+    off.width = canvas.width; off.height = canvas.height;
     var fit = fitTransform();
     fitK = fit.k;
     zoom.scaleExtent([fitK * 0.8, fitK * 14]).extent([[0, 0], [W, H]]);
